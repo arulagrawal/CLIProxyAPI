@@ -12,6 +12,8 @@ import (
 type ClientKeyRouting struct {
 	Secret string                          `yaml:"secret-key" json:"-"`
 	Keys   map[string]ClientKeyRoutePolicy `yaml:"keys" json:"keys"`
+	// Connections holds per-connection sharing limits, keyed by auth index.
+	Connections map[string]ClientKeyConnectionSharing `yaml:"connections,omitempty" json:"connections,omitempty"`
 }
 
 type ClientKeyRoutePolicy struct {
@@ -19,35 +21,64 @@ type ClientKeyRoutePolicy struct {
 	Shared  []ClientKeySharedConnection `yaml:"shared,omitempty" json:"shared,omitempty"`
 }
 
+// ClientKeySharedConnection names a connection a key may borrow. The per-key quota
+// fields are accepted so configurations written before limits moved to the connection
+// keep loading; they are not enforced.
 type ClientKeySharedConnection struct {
 	AuthIndex         string `yaml:"auth_index" json:"auth_index"`
-	FiveHourRemaining int    `yaml:"five_hour_remaining" json:"five_hour_remaining"`
-	WeeklyRemaining   int    `yaml:"weekly_remaining" json:"weekly_remaining"`
-	// Limits cap the percentage of each upstream window this key may consume on the
-	// connection. A nil limit leaves that window uncapped.
-	FiveHourLimit *int `yaml:"five_hour_limit,omitempty" json:"five_hour_limit,omitempty"`
-	WeeklyLimit   *int `yaml:"weekly_limit,omitempty" json:"weekly_limit,omitempty"`
+	FiveHourRemaining int    `yaml:"five_hour_remaining,omitempty" json:"five_hour_remaining,omitempty"`
+	WeeklyRemaining   int    `yaml:"weekly_remaining,omitempty" json:"weekly_remaining,omitempty"`
+	FiveHourLimit     *int   `yaml:"five_hour_limit,omitempty" json:"five_hour_limit,omitempty"`
+	WeeklyLimit       *int   `yaml:"weekly_limit,omitempty" json:"weekly_limit,omitempty"`
+}
+
+// ClientKeyConnectionSharing caps what every key that does not own a connection may
+// use of it together, as a percentage of each upstream window.
+type ClientKeyConnectionSharing struct {
+	OthersFiveHour *int `yaml:"others_five_hour,omitempty" json:"others_five_hour,omitempty"`
+	OthersWeekly   *int `yaml:"others_weekly,omitempty" json:"others_weekly,omitempty"`
+}
+
+const (
+	DefaultOthersFiveHourLimit = 50
+	DefaultOthersWeeklyLimit   = 25
+)
+
+// OthersLimits returns the percentage of the five-hour and weekly windows that keys
+// not owning the connection may use in total.
+func (r ClientKeyRouting) OthersLimits(authIndex string) (fiveHour, weekly int) {
+	sharing := r.Connections[authIndex]
+	fiveHour, weekly = DefaultOthersFiveHourLimit, DefaultOthersWeeklyLimit
+	if sharing.OthersFiveHour != nil {
+		fiveHour = *sharing.OthersFiveHour
+	}
+	if sharing.OthersWeekly != nil {
+		weekly = *sharing.OthersWeekly
+	}
+	return fiveHour, weekly
 }
 
 func (r ClientKeyRouting) Policy(key string) (ClientKeyRoutePolicy, bool) {
-	_, policy, ok := r.PolicyWithFingerprint(key)
-	return policy, ok
-}
-
-// PolicyWithFingerprint also returns the key's routing fingerprint, the identity
-// under which quota observers attribute usage to the key.
-func (r ClientKeyRouting) PolicyWithFingerprint(key string) (string, ClientKeyRoutePolicy, bool) {
 	if len(r.Keys) == 0 || key == "" {
-		return "", ClientKeyRoutePolicy{}, false
+		return ClientKeyRoutePolicy{}, false
 	}
 	digest := hmac.New(sha256.New, []byte(r.Secret))
 	digest.Write([]byte(key))
-	fingerprint := hex.EncodeToString(digest.Sum(nil))
-	policy, ok := r.Keys[fingerprint]
-	return fingerprint, policy, ok
+	policy, ok := r.Keys[hex.EncodeToString(digest.Sum(nil))]
+	return policy, ok
 }
 
 func (r ClientKeyRouting) Validate() error {
+	for index, sharing := range r.Connections {
+		if index == "" || strings.TrimSpace(index) != index {
+			return fmt.Errorf("invalid shared connection limit")
+		}
+		for _, limit := range []*int{sharing.OthersFiveHour, sharing.OthersWeekly} {
+			if limit != nil && (*limit < 0 || *limit > 100) {
+				return fmt.Errorf("connection sharing limits must be between 0 and 100 percent")
+			}
+		}
+	}
 	if len(r.Keys) == 0 {
 		return nil
 	}
