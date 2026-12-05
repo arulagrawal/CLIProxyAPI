@@ -3299,6 +3299,13 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 }
 
 func (m *Manager) pickNextMixed(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}) (*Auth, ProviderExecutor, string, error) {
+	if policy, scoped := m.ClientKeyPolicy(ctx); scoped {
+		return m.pickClientKeyAuth(ctx, providers, model, opts, tried, policy)
+	}
+	return m.pickNextMixedUnscoped(ctx, providers, model, opts, tried)
+}
+
+func (m *Manager) pickNextMixedUnscoped(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}) (*Auth, ProviderExecutor, string, error) {
 	opts.EnsureMetadata()
 	clearSchedulerSelectionID(opts.Metadata)
 	if m.HomeEnabled() {

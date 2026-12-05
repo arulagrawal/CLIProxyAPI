@@ -432,6 +432,10 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 	req, opts = cliproxysession.Enrich(req, opts)
 	ctx = WithCodexClientRequest(ctx, isOpenAIImageExecutionOptions(opts) || IsCodexClientRequest(ctx, opts.Headers))
 	ctx = coreusage.CaptureIdentity(ctx)
+	_, scoped := m.ClientKeyPolicy(ctx)
+	if scoped && m.HomeEnabled() {
+		return cliproxyexecutor.Response{}, scopedConnectionUnavailable()
+	}
 	ctx = contextWithInFlightScope(ctx, scope)
 	ctx = withRequestRefusedAuths(ctx)
 	ctx = withAntigravityRequestCredentialTracking(ctx, req, opts)
@@ -592,7 +596,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 		lastErrProvider := attemptProviderFromError(lastErr)
 		lastErr = unwrapExecutionBoundaryError(lastErr)
 		lastErr = m.normalizeSessionAffinityNeverTerminalError(lastErr, normalized, retryModel, opts)
-		if !terminalRoundRejectedByScheduler && !continuitySession.terminated && hasAntigravityProvider(normalized) && shouldAttemptAntigravityCreditsFallbackForProvider(m, lastErrProvider, lastErr, normalized) {
+		if !scoped && !terminalRoundRejectedByScheduler && !continuitySession.terminated && hasAntigravityProvider(normalized) && shouldAttemptAntigravityCreditsFallbackForProvider(m, lastErrProvider, lastErr, normalized) {
 			if resp, ok, errCredits := m.tryAntigravityCreditsExecute(ctx, req, opts); errCredits != nil {
 				if isTerminalRequestStopError(errCredits) {
 					return cliproxyexecutor.Response{}, unwrapExecutionBoundaryError(errCredits)
@@ -632,6 +636,10 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 	req, opts = cliproxysession.Enrich(req, opts)
 	ctx = WithCodexClientRequest(ctx, IsCodexClientRequest(ctx, opts.Headers))
 	ctx = coreusage.CaptureIdentity(ctx)
+	_, scoped := m.ClientKeyPolicy(ctx)
+	if scoped && m.HomeEnabled() {
+		return cliproxyexecutor.Response{}, scopedConnectionUnavailable()
+	}
 	ctx = contextWithInFlightScope(ctx, scope)
 	ctx = withRequestRefusedAuths(ctx)
 	ctx = withAntigravityRequestCredentialTracking(ctx, req, opts)
@@ -726,6 +734,10 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 	req, opts = cliproxysession.Enrich(req, opts)
 	ctx = WithCodexClientRequest(ctx, isOpenAIImageExecutionOptions(opts) || IsCodexClientRequest(ctx, opts.Headers))
 	ctx = coreusage.CaptureIdentity(ctx)
+	_, scoped := m.ClientKeyPolicy(ctx)
+	if scoped && m.HomeEnabled() {
+		return nil, scopedConnectionUnavailable()
+	}
 	ctx = contextWithInFlightScope(ctx, scope)
 	ctx = withRequestRefusedAuths(ctx)
 	ctx = withAntigravityRequestCredentialTracking(ctx, req, opts)
@@ -961,7 +973,7 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 		lastErrProvider := attemptProviderFromError(lastErr)
 		lastErr = unwrapExecutionBoundaryError(lastErr)
 		lastErr = m.normalizeSessionAffinityNeverTerminalError(lastErr, normalized, retryModel, opts)
-		if !terminalRoundRejectedByScheduler && !continuitySession.terminated && hasAntigravityProvider(normalized) && shouldAttemptAntigravityCreditsFallbackForProvider(m, lastErrProvider, lastErr, normalized) {
+		if !scoped && !terminalRoundRejectedByScheduler && !continuitySession.terminated && hasAntigravityProvider(normalized) && shouldAttemptAntigravityCreditsFallbackForProvider(m, lastErrProvider, lastErr, normalized) {
 			if result, ok, errCredits := m.tryAntigravityCreditsExecuteStream(ctx, req, opts); errCredits != nil {
 				if isTerminalRequestStopErrorForProvider("antigravity", errCredits) ||
 					isTOSViolationErrorForProvider("antigravity", errCredits) || isAntigravityValidationRequiredError(errCredits) {

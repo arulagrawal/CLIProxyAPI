@@ -4,6 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -6542,11 +6545,13 @@ func TestResponsesWebsocketReplaysImmediatelyAfterPinnedAuthFailure(t *testing.T
 		name            string
 		status          int
 		backupWebsocket bool
+		scoped          bool
 	}{
 		{name: "unauthorized to websocket", status: http.StatusUnauthorized, backupWebsocket: true},
 		{name: "unauthorized to http", status: http.StatusUnauthorized, backupWebsocket: false},
 		{name: "rate limit to websocket", status: http.StatusTooManyRequests, backupWebsocket: true},
 		{name: "rate limit to http", status: http.StatusTooManyRequests, backupWebsocket: false},
+		{name: "scoped replay refuses unrelated credentials", status: http.StatusTooManyRequests, scoped: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -6558,6 +6563,7 @@ func TestResponsesWebsocketReplaysImmediatelyAfterPinnedAuthFailure(t *testing.T
 
 			authA := &coreauth.Auth{
 				ID:         "auth-a",
+				Index:      "auth-a",
 				Provider:   executor.Identifier(),
 				Status:     coreauth.StatusActive,
 				Attributes: map[string]string{"websockets": "true"},
@@ -6585,7 +6591,22 @@ func TestResponsesWebsocketReplaysImmediatelyAfterPinnedAuthFailure(t *testing.T
 			base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 			h := NewOpenAIResponsesAPIHandler(base)
 			router := gin.New()
-			router.GET("/v1/responses/ws", h.ResponsesWebsocket)
+			router.GET("/v1/responses/ws", func(c *gin.Context) {
+				if tc.scoped {
+					c.Set("userApiKey", "scoped-websocket-key")
+				}
+			}, h.ResponsesWebsocket)
+			if tc.scoped {
+				cfg := &sdkconfig.Config{}
+				secret := strings.Repeat("12", 32)
+				mac := hmac.New(sha256.New, []byte(secret))
+				mac.Write([]byte("scoped-websocket-key"))
+				cfg.ClientKeyRouting.Secret = secret
+				cfg.ClientKeyRouting.Keys = map[string]internalconfig.ClientKeyRoutePolicy{
+					hex.EncodeToString(mac.Sum(nil)): {Primary: []string{"auth-a"}},
+				}
+				manager.SetConfig(cfg)
+			}
 
 			server := httptest.NewServer(router)
 			defer server.Close()
@@ -6626,6 +6647,21 @@ func TestResponsesWebsocketReplaysImmediatelyAfterPinnedAuthFailure(t *testing.T
 			fullReplay := fmt.Sprintf(`{"type":"response.create","model":%q,"input":[{"type":"message","id":"msg-1"},{"type":"message","id":"out-auth-a-1"},{"type":"message","id":"msg-2"}]}`, modelName)
 			if errWrite := replayConn.WriteMessage(websocket.TextMessage, []byte(fullReplay)); errWrite != nil {
 				t.Fatalf("write full replay: %v", errWrite)
+			}
+			if tc.scoped {
+				if errDeadline := replayConn.SetReadDeadline(time.Now().Add(time.Second)); errDeadline != nil {
+					t.Fatal(errDeadline)
+				}
+				_, payload, errRead := replayConn.ReadMessage()
+				var rejected *websocket.CloseError
+				if (errRead == nil && ojson.GetBytesNoCopy(payload, "type").String() != "error") ||
+					(errRead != nil && !errors.As(errRead, &rejected)) {
+					t.Fatalf("scoped replay response = %s, err=%v, want rejection", payload, errRead)
+				}
+				if got := executor.AuthIDs(); !slices.Equal(got, []string{"auth-a", "auth-a"}) {
+					t.Fatalf("scoped replay executed an unassigned credential: %v", got)
+				}
+				return
 			}
 			if _, replayPayload, errReadReplay := replayConn.ReadMessage(); errReadReplay != nil || ojson.GetBytesNoCopy(replayPayload, "type").String() != wsEventTypeCompleted {
 				t.Fatalf("full replay response = %s, err=%v", replayPayload, errReadReplay)

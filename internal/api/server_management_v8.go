@@ -41,6 +41,8 @@ func (s *Server) registerManagementV8Routes() {
 		}
 		mgmtV8 = managementv8.NewHandler(authMgr)
 	}
+	v8.GET("/routing/client-key-quota", mgmtV8.GetClientKeyQuotaSupport)
+	v8.PUT("/routing/client-key-quota", mgmtV8.ReplaceClientKeyQuota)
 	v8.DELETE("/routing/session-affinity", mgmtV8.DeleteSessionAffinity)
 	v8.GET("/routing/model-definitions/:channel", s.mgmt.GetStaticModelDefinitions)
 	v8.POST("/routing/model-definitions/refresh", s.mgmt.RefreshModelDefinitions)

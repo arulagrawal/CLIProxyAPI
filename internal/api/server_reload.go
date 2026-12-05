@@ -28,7 +28,13 @@ func (s *Server) applyAccessConfig(oldCfg, newCfg *config.Config) bool {
 		return false
 	}
 	if s.tunnelHub != nil {
-		s.tunnelHub.UpdateAllowedAPIKeys(newCfg.APIKeys)
+		keys := make([]string, 0, len(newCfg.APIKeys))
+		for _, key := range newCfg.APIKeys {
+			if _, scoped := newCfg.ClientKeyRouting.Policy(key); !scoped {
+				keys = append(keys, key)
+			}
+		}
+		s.tunnelHub.UpdateAllowedAPIKeys(keys)
 	}
 	if s.accessManager == nil {
 		return false

@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 )
@@ -22,15 +24,15 @@ func Register(cfg *sdkconfig.SDKConfig) {
 		return
 	}
 
-	sdkaccess.RegisterProvider(
-		sdkaccess.AccessProviderTypeConfigAPIKey,
-		newProvider(sdkaccess.DefaultAccessProviderName, keys),
-	)
+	p := newProvider(sdkaccess.DefaultAccessProviderName, keys)
+	p.routing = cfg.ClientKeyRouting
+	sdkaccess.RegisterProvider(sdkaccess.AccessProviderTypeConfigAPIKey, p)
 }
 
 type provider struct {
-	name string
-	keys map[string]struct{}
+	name    string
+	keys    map[string]struct{}
+	routing config.ClientKeyRouting
 }
 
 func newProvider(name string, keys []string) *provider {
@@ -90,6 +92,9 @@ func (p *provider) Authenticate(_ context.Context, r *http.Request) (*sdkaccess.
 			continue
 		}
 		if _, ok := p.keys[candidate.value]; ok {
+			if _, scoped := p.routing.Policy(candidate.value); scoped && !supportsClientKeyRouting(r) {
+				return nil, sdkaccess.NewDeniedError("This route does not support scoped API keys", http.StatusForbidden)
+			}
 			return &sdkaccess.Result{
 				Provider:  p.Identifier(),
 				Principal: candidate.value,
@@ -138,4 +143,21 @@ func normalizeKeys(keys []string) []string {
 		return nil
 	}
 	return normalized
+}
+
+func supportsClientKeyRouting(r *http.Request) bool {
+	if r.URL == nil {
+		return false
+	}
+	switch r.URL.Path {
+	case "/v1/models":
+		return r.Method == http.MethodGet
+	case "/v1/responses", "/backend-api/codex/responses":
+		return r.Method == http.MethodPost || r.Method == http.MethodGet
+	case "/v1/messages", "/v1/messages/count_tokens", "/v1/chat/completions", "/v1/completions",
+		"/v1/responses/compact", "/backend-api/codex/responses/compact":
+		return r.Method == http.MethodPost
+	default:
+		return false
+	}
 }
