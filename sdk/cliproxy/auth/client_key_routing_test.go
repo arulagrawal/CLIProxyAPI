@@ -34,8 +34,11 @@ func TestClientKeyRoutingPrimaryThenEligibleShared(t *testing.T) {
 		Secret: secret,
 		Keys: map[string]config.ClientKeyRoutePolicy{
 			fingerprint: {Primary: []string{"primary"}, Shared: []config.ClientKeySharedConnection{
-				{AuthIndex: "shared", FiveHourRemaining: 50, WeeklyRemaining: 75, FiveHourLimit: &fiveHourLimit, WeeklyLimit: &weeklyLimit},
+				{AuthIndex: "shared", FiveHourRemaining: 99, WeeklyRemaining: 99},
 			}},
+		},
+		Connections: map[string]config.ClientKeyConnectionSharing{
+			"shared": {OthersFiveHour: &fiveHourLimit, OthersWeekly: &weeklyLimit},
 		},
 	}
 	manager.SetConfig(cfg)
@@ -58,22 +61,10 @@ func TestClientKeyRoutingPrimaryThenEligibleShared(t *testing.T) {
 		{name: "unknown quota", tried: triedPrimary},
 		{name: "stale quota", tried: triedPrimary, reading: mutateReading(reading, func(q *ClientKeyQuotaReading) { q.ObservedAt = now.Add(-time.Hour).UnixMilli() })},
 		{name: "expired reset", tried: triedPrimary, reading: mutateReading(reading, func(q *ClientKeyQuotaReading) { q.WeeklyResetAt = now.UnixMilli() })},
-		{name: "weekly reserve", tried: triedPrimary, reading: mutateReading(reading, func(q *ClientKeyQuotaReading) { q.WeeklyRemaining = 75 })},
-		{name: "five hour reserve", tried: triedPrimary, reading: mutateReading(reading, func(q *ClientKeyQuotaReading) { q.FiveHourRemaining = 49 })},
-		{name: "key under its limits", tried: triedPrimary, want: "shared",
-			reading: mutateReading(reading, func(q *ClientKeyQuotaReading) {
-				q.Keys = map[string]ClientKeyQuotaUsage{fingerprint: {FiveHourUsed: 19.9, WeeklyUsed: 39.9}}
-			})},
-		{name: "other key at its limit", tried: triedPrimary, want: "shared",
-			reading: mutateReading(reading, func(q *ClientKeyQuotaReading) {
-				q.Keys = map[string]ClientKeyQuotaUsage{"other": {FiveHourUsed: 100, WeeklyUsed: 100}}
-			})},
-		{name: "five hour limit", tried: triedPrimary, reading: mutateReading(reading, func(q *ClientKeyQuotaReading) {
-			q.Keys = map[string]ClientKeyQuotaUsage{fingerprint: {FiveHourUsed: 20}}
-		})},
-		{name: "weekly limit", tried: triedPrimary, reading: mutateReading(reading, func(q *ClientKeyQuotaReading) {
-			q.Keys = map[string]ClientKeyQuotaUsage{fingerprint: {WeeklyUsed: 40}}
-		})},
+		{name: "others under both limits", tried: triedPrimary, want: "shared",
+			reading: mutateReading(reading, func(q *ClientKeyQuotaReading) { q.OthersFiveHourUsed, q.OthersWeeklyUsed = 19.9, 39.9 })},
+		{name: "others at the five hour limit", tried: triedPrimary, reading: mutateReading(reading, func(q *ClientKeyQuotaReading) { q.OthersFiveHourUsed = 20 })},
+		{name: "others at the weekly limit", tried: triedPrimary, reading: mutateReading(reading, func(q *ClientKeyQuotaReading) { q.OthersWeeklyUsed = 40 })},
 		{name: "outside pin", reading: reading, pin: "unassigned"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -150,7 +141,7 @@ func TestClientKeyRoutingRetryAndStream(t *testing.T) {
 			Secret: secret,
 			Keys: map[string]config.ClientKeyRoutePolicy{
 				hex.EncodeToString(mac.Sum(nil)): {Primary: []string{primary}, Shared: []config.ClientKeySharedConnection{
-					{AuthIndex: shared, FiveHourRemaining: 50, WeeklyRemaining: 75},
+					{AuthIndex: shared},
 				}},
 			},
 		}
@@ -180,5 +171,24 @@ func TestClientKeyRoutingRetryAndStream(t *testing.T) {
 		if !reflect.DeepEqual(exec.calls, []string{primary, shared}) {
 			t.Fatalf("stream=%v upstream attempts = %v", stream, exec.calls)
 		}
+	}
+}
+
+func TestClientKeyRoutingOthersLimitsDefaultAndValidate(t *testing.T) {
+	routing := config.ClientKeyRouting{}
+	if five, weekly := routing.OthersLimits("any"); five != 50 || weekly != 25 {
+		t.Fatalf("default limits = %d/%d, want 50/25", five, weekly)
+	}
+	limit := 100
+	routing.Connections = map[string]config.ClientKeyConnectionSharing{"claude": {OthersFiveHour: &limit}}
+	if five, weekly := routing.OthersLimits("claude"); five != 100 || weekly != 25 {
+		t.Fatalf("partial limits = %d/%d, want 100/25", five, weekly)
+	}
+	if err := routing.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	limit = 101
+	if err := routing.Validate(); err == nil {
+		t.Fatal("accepted a limit above 100")
 	}
 }
