@@ -28,12 +28,13 @@ func TestClientKeyRoutingPrimaryThenEligibleShared(t *testing.T) {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte("tenant-key"))
 	fingerprint := hex.EncodeToString(mac.Sum(nil))
+	fiveHourLimit, weeklyLimit := 20, 40
 	cfg := &config.Config{}
 	cfg.ClientKeyRouting = config.ClientKeyRouting{
 		Secret: secret,
 		Keys: map[string]config.ClientKeyRoutePolicy{
 			fingerprint: {Primary: []string{"primary"}, Shared: []config.ClientKeySharedConnection{
-				{AuthIndex: "shared", FiveHourRemaining: 50, WeeklyRemaining: 75},
+				{AuthIndex: "shared", FiveHourRemaining: 50, WeeklyRemaining: 75, FiveHourLimit: &fiveHourLimit, WeeklyLimit: &weeklyLimit},
 			}},
 		},
 	}
@@ -59,6 +60,20 @@ func TestClientKeyRoutingPrimaryThenEligibleShared(t *testing.T) {
 		{name: "expired reset", tried: triedPrimary, reading: mutateReading(reading, func(q *ClientKeyQuotaReading) { q.WeeklyResetAt = now.UnixMilli() })},
 		{name: "weekly reserve", tried: triedPrimary, reading: mutateReading(reading, func(q *ClientKeyQuotaReading) { q.WeeklyRemaining = 75 })},
 		{name: "five hour reserve", tried: triedPrimary, reading: mutateReading(reading, func(q *ClientKeyQuotaReading) { q.FiveHourRemaining = 49 })},
+		{name: "key under its limits", tried: triedPrimary, want: "shared",
+			reading: mutateReading(reading, func(q *ClientKeyQuotaReading) {
+				q.Keys = map[string]ClientKeyQuotaUsage{fingerprint: {FiveHourUsed: 19.9, WeeklyUsed: 39.9}}
+			})},
+		{name: "other key at its limit", tried: triedPrimary, want: "shared",
+			reading: mutateReading(reading, func(q *ClientKeyQuotaReading) {
+				q.Keys = map[string]ClientKeyQuotaUsage{"other": {FiveHourUsed: 100, WeeklyUsed: 100}}
+			})},
+		{name: "five hour limit", tried: triedPrimary, reading: mutateReading(reading, func(q *ClientKeyQuotaReading) {
+			q.Keys = map[string]ClientKeyQuotaUsage{fingerprint: {FiveHourUsed: 20}}
+		})},
+		{name: "weekly limit", tried: triedPrimary, reading: mutateReading(reading, func(q *ClientKeyQuotaReading) {
+			q.Keys = map[string]ClientKeyQuotaUsage{fingerprint: {WeeklyUsed: 40}}
+		})},
 		{name: "outside pin", reading: reading, pin: "unassigned"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

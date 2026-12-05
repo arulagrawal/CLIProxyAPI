@@ -20,6 +20,15 @@ type ClientKeyQuotaReading struct {
 	WeeklyResetAt     int64   `json:"weekly_reset_at"`
 	FiveHourRemaining float64 `json:"five_hour_remaining"`
 	WeeklyRemaining   float64 `json:"weekly_remaining"`
+	// Keys holds each routed key's attributed consumption of this connection's current
+	// windows, keyed by routing fingerprint. A key absent here has consumed nothing.
+	Keys map[string]ClientKeyQuotaUsage `json:"keys,omitempty"`
+}
+
+// ClientKeyQuotaUsage is the percentage of each window one key has consumed.
+type ClientKeyQuotaUsage struct {
+	FiveHourUsed float64 `json:"five_hour_used"`
+	WeeklyUsed   float64 `json:"weekly_used"`
 }
 
 const clientKeyQuotaMaxAge = 15 * time.Minute
@@ -28,7 +37,12 @@ func validRemaining(value float64) bool {
 	return !math.IsNaN(value) && value >= 0 && value <= 100
 }
 
-func (q ClientKeyQuotaReading) allows(rule config.ClientKeySharedConnection, now time.Time) bool {
+func (q ClientKeyQuotaReading) allows(rule config.ClientKeySharedConnection, fingerprint string, now time.Time) bool {
+	used := q.Keys[fingerprint]
+	if (rule.FiveHourLimit != nil && !(used.FiveHourUsed < float64(*rule.FiveHourLimit))) ||
+		(rule.WeeklyLimit != nil && !(used.WeeklyUsed < float64(*rule.WeeklyLimit))) {
+		return false
+	}
 	observed := time.UnixMilli(q.ObservedAt)
 	return q.ObservedAt > 0 && !observed.After(now) && now.Sub(observed) < clientKeyQuotaMaxAge &&
 		currentClientKeyQuotaWindow(q.FiveHourResetAt, q.FiveHourRemaining, now) &&
@@ -48,14 +62,19 @@ func (m *Manager) ReplaceClientKeyQuota(readings map[string]ClientKeyQuotaReadin
 }
 
 func (m *Manager) ClientKeyPolicy(ctx context.Context) (config.ClientKeyRoutePolicy, bool) {
+	_, policy, ok := m.clientKeyPolicyWithFingerprint(ctx)
+	return policy, ok
+}
+
+func (m *Manager) clientKeyPolicyWithFingerprint(ctx context.Context) (string, config.ClientKeyRoutePolicy, bool) {
 	if m == nil {
-		return config.ClientKeyRoutePolicy{}, false
+		return "", config.ClientKeyRoutePolicy{}, false
 	}
 	cfg := m.runtimeConfigSnapshot()
 	if cfg == nil {
-		return config.ClientKeyRoutePolicy{}, false
+		return "", config.ClientKeyRoutePolicy{}, false
 	}
-	return cfg.ClientKeyRouting.Policy(usage.APIKeyFromContext(ctx))
+	return cfg.ClientKeyRouting.PolicyWithFingerprint(usage.APIKeyFromContext(ctx))
 }
 
 func (m *Manager) clientKeyAuthIDs() map[string]string {
@@ -87,8 +106,9 @@ func (m *Manager) pickClientKeyAuth(ctx context.Context, providers []string, mod
 	readings := m.clientKeyQuota.Load()
 	now := time.Now()
 	if readings != nil {
+		fingerprint, _, _ := m.clientKeyPolicyWithFingerprint(ctx)
 		for _, shared := range policy.Shared {
-			if (*readings)[shared.AuthIndex].allows(shared, now) {
+			if (*readings)[shared.AuthIndex].allows(shared, fingerprint, now) {
 				allowed = append(allowed, shared.AuthIndex)
 			}
 		}
